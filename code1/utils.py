@@ -5,9 +5,6 @@
 import logging
 import os
 import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-from scipy.stats import norm
 
 # ===================== 日志初始化 =====================
 def init_logger(log_path):
@@ -27,7 +24,7 @@ def init_logger(log_path):
     return logger
 
 # 全局日志对象
-logger = init_logger(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../logs/filter_log.txt"))
+logger = logging.getLogger('CSI_Filter')
 
 # ===================== SNR计算 =====================
 def calculate_snr(signal_series):
@@ -67,6 +64,8 @@ def plot_filter_performance(raw_amp, filtered_amp, plot_path, show_all_carriers=
     :param plot_path: 图片保存路径
     :param show_all_carriers: 是否绘制所有子载波（True=全局波形，False=单子载波示例）
     """
+    import matplotlib.pyplot as plt
+
     plot_dir = os.path.dirname(plot_path)
     if not os.path.exists(plot_dir):
         os.makedirs(plot_dir)

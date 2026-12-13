@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "code1"))
 
 from data_pipeline import build_examples
+from filter import filter_phase_data, optimal_multi_modal_filter
 from ml_pipeline import capture_splits
+from noise_analyzer import analyze_noise_profile, calculate_carrier_sensitivity
 from pcap_parser import OCCUPIED_BINS, read_capture
 
 
@@ -52,8 +54,34 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(example.quality["selected_packets"], np.sum(raw.frame_control == 0x08))
         self.assertEqual(example.quality["sources_seen"], 2)
         self.assertEqual(example.features.shape[1], 1 + 2 * len(OCCUPIED_BINS))
+        self.assertEqual(example.filtered_amplitude.shape, (len(example.features), 2 * len(OCCUPIED_BINS)))
+        self.assertEqual(example.filtered_phase.shape, (len(example.features), 2 * (len(OCCUPIED_BINS) - 2)))
+        self.assertEqual(example.raw_phase.shape, example.filtered_phase.shape)
         self.assertTrue(np.isfinite(example.features).all())
+        self.assertTrue(np.isfinite(example.filtered_amplitude).all())
+        self.assertTrue(np.isfinite(example.filtered_phase).all())
         self.assertEqual(radio["chanspec"], "0x100b")
+
+
+class ThesisFilterTests(unittest.TestCase):
+    def test_cascade_preserves_constant_amplitude_and_handles_short_segments(self):
+        for length in (2, 16):
+            with self.subTest(length=length):
+                signal = np.broadcast_to([7.0, 0.0], (length, 2))
+                with np.errstate(all="raise"):
+                    filtered, _ = optimal_multi_modal_filter(signal, analyze_noise_profile(signal))
+                np.testing.assert_allclose(filtered, signal)
+
+    def test_phase_filter_can_skip_undefined_tones(self):
+        phase = np.array([[0.5, np.nan], [np.nan, np.nan], [0.5, np.nan], [0.5, np.nan]])
+        result = filter_phase_data(phase)
+        np.testing.assert_allclose(result, phase, equal_nan=True)
+
+    def test_pearson_weights_use_continuous_targets_including_zero(self):
+        targets = np.array([0.0, 0.2, 0.4, 0.8])
+        amplitude = np.column_stack((3 * targets, 1 - targets, np.ones(len(targets))))
+        np.testing.assert_allclose(calculate_carrier_sensitivity(amplitude, targets), [0.5, 0.5, 0])
+        np.testing.assert_allclose(calculate_carrier_sensitivity(amplitude, np.ones(len(targets))), [1 / 3] * 3)
 
 
 class SplitTests(unittest.TestCase):

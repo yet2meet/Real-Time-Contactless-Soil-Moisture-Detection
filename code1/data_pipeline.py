@@ -7,7 +7,12 @@ from pathlib import Path
 
 import numpy as np
 
+from filter import filter_phase_data, optimal_multi_modal_filter
+from noise_analyzer import analyze_noise_profile
 from pcap_parser import CSI_BINS, DATA_FRAME, OCCUPIED_BINS, read_capture
+
+
+ADJACENT_BINS = np.diff(OCCUPIED_BINS) == 1
 
 
 @dataclass
@@ -16,6 +21,9 @@ class CaptureExample:
     target: float
     group: str
     features: np.ndarray
+    filtered_amplitude: np.ndarray
+    raw_phase: np.ndarray
+    filtered_phase: np.ndarray
     quality: dict
 
 
@@ -48,6 +56,34 @@ def _capture_specs(data_dir, manifest):
             yield path, target, group
 
 
+def _filtered_signals(csi, timestamps, gap_limit):
+    amplitude = np.abs(csi)
+    pairs = (csi[:, 1:] * csi[:, :-1].conj())[:, ADJACENT_BINS]
+    relative_phase = np.where(pairs != 0, np.angle(pairs), np.nan)
+
+    # Reset filter state across outages, including phase unwrapping.
+    boundaries = np.flatnonzero(np.diff(timestamps) > gap_limit) + 1
+    filtered_amplitude = np.empty_like(amplitude)
+    filtered_phase = np.empty_like(relative_phase)
+    for segment in np.split(np.arange(len(csi)), boundaries):
+        segment_amp = amplitude[segment]
+        filtered_amplitude[segment], _ = optimal_multi_modal_filter(
+            segment_amp, analyze_noise_profile(segment_amp),
+        )
+        filtered_phase[segment] = filter_phase_data(relative_phase[segment])
+    return np.log1p(np.maximum(filtered_amplitude, 0)), relative_phase, filtered_phase
+
+
+def _window_amplitude(amplitude):
+    lower, median, upper = np.quantile(amplitude, [0.25, 0.5, 0.75], axis=0)
+    return np.r_[median, upper - lower]
+
+
+def _window_phase(phase):
+    valid_count = np.maximum(np.isfinite(phase).sum(axis=0), 1)
+    return np.r_[np.nansum(np.cos(phase), axis=0), np.nansum(np.sin(phase), axis=0)] / np.tile(valid_count, 2)
+
+
 def build_examples(data_dir: Path, manifest: Path | None, source_mac: str | None,
                    window_seconds: float, min_packets: int):
     captures = [(path.name, target, group, read_capture(path))
@@ -77,19 +113,26 @@ def build_examples(data_dir: Path, manifest: Path | None, source_mac: str | None
         rssi = capture.rssi[selected][usable]
         order = np.argsort(timestamps, kind="stable")
         timestamps, rssi = timestamps[order], rssi[order]
-        amplitude = np.log1p(np.abs(csi[usable][order]))
         if timestamps.size < min_packets:
             raise ValueError(f"{name}: too few usable data frames from the selected source")
+        csi = csi[usable][order]
+        amplitude = np.log1p(np.abs(csi))
+        filtered_amplitude, relative_phase, filtered_phase = _filtered_signals(csi, timestamps, window_seconds)
 
         window_id = np.floor((timestamps - timestamps[0]) / window_seconds)
         boundaries = np.flatnonzero(np.diff(window_id)) + 1
         windows = []
+        amplitude_windows = []
+        raw_phase_windows = []
+        phase_windows = []
         used_packets = 0
         for indices in np.split(np.arange(timestamps.size), boundaries):
             if indices.size < min_packets:
                 continue
-            lower, median, upper = np.quantile(amplitude[indices], [0.25, 0.5, 0.75], axis=0)
-            windows.append(np.r_[np.median(rssi[indices]), median, upper - lower])
+            windows.append(np.r_[np.median(rssi[indices]), _window_amplitude(amplitude[indices])])
+            amplitude_windows.append(_window_amplitude(filtered_amplitude[indices]))
+            raw_phase_windows.append(_window_phase(relative_phase[indices]))
+            phase_windows.append(_window_phase(filtered_phase[indices]))
             used_packets += indices.size
         if not windows:
             raise ValueError(f"{name}: no time window has at least {min_packets} usable packets")
@@ -104,7 +147,10 @@ def build_examples(data_dir: Path, manifest: Path | None, source_mac: str | None
             "packets_in_windows": used_packets,
             "windows": len(windows),
         }
-        examples.append(CaptureExample(name, target, group, np.vstack(windows), quality))
+        examples.append(CaptureExample(
+            name, target, group, np.vstack(windows), np.vstack(amplitude_windows),
+            np.vstack(raw_phase_windows), np.vstack(phase_windows), quality,
+        ))
     if len(radio_profiles) != 1:
         raise ValueError("selected frames span different channels, radio cores or spatial streams")
     chanspec, core_stream = radio_profiles.pop()

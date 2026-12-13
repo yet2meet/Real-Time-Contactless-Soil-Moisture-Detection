@@ -35,7 +35,7 @@ def main():
         examples, radio = build_examples(
             args.data_dir, args.manifest, args.source_mac, args.window_seconds, args.min_packets,
         )
-        metrics, predictions = evaluate(examples, args.folds, nominal_levels)
+        metrics, predictions, fold_weights = evaluate(examples, args.folds, nominal_levels)
         quality = [
             {"capture": example.name, "group": example.group, "target": example.target, **example.quality}
             for example in examples
@@ -53,6 +53,7 @@ def main():
             "packets_in_windows": sum(row["packets_in_windows"] for row in quality),
             "windows": sum(row["windows"] for row in quality),
             "radio": radio,
+            "training_fold_pearson_weights": fold_weights,
             "metrics": metrics,
         }
         args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -69,9 +70,10 @@ def main():
         parser.exit(1, f"error: {error}\n")
 
     print(f"Evaluated {len(examples)} captures, {summary['csi_packets']} CSI packets, {summary['windows']} windows.")
+    model_width = max(map(len, metrics))
     for model, scores in metrics.items():
         r2 = "undefined" if scores["r2"] is None else f"{scores['r2']:.4f}"
-        print(f"{model:14s} MAE={scores['mae']:.3f}  R2={r2}")
+        print(f"{model:{model_width}s}  MAE={scores['mae']:.3f}  R2={r2}")
     print(f"Reports: {report_dir.resolve()}")
 
 
