@@ -1,7 +1,5 @@
 import numpy as np
 
-from utils import calculate_snr
-
 
 def detect_pulse_noise(amp_data, threshold=3.0):
     deviation = np.abs(amp_data - np.mean(amp_data, axis=0))
@@ -24,7 +22,9 @@ def calculate_carrier_sensitivity(amp_data, moisture_labels):
 
 def analyze_noise_profile(amp_data, moisture_labels=None):
     _, pulse_ratio = detect_pulse_noise(amp_data)
-    snr_array = np.array([calculate_snr(series) for series in amp_data.T])
+    mean = np.abs(amp_data.mean(axis=0))
+    std = amp_data.std(axis=0)
+    snr_array = np.minimum(80, np.round(20 * np.log10((mean + 1e-10) / (std + 1e-10)), 2))
     profile = {
         "pulse_ratio": pulse_ratio,
         "snr_array": snr_array,
